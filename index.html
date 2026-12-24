@@ -2059,7 +2059,8 @@
             const matchedDay = (r.scheduleDays || []).find(sd => sd.dayIndex === dIdx);
             if (matchedDay && matchedDay.rawTime) {
               rowCells += `<td><span class="matrix-time-pill" onclick="openKeksaDetailModal(${rIdx})">${escHtml(formatDayTimeDashJS("", matchedDay.rawTime))}${matchedDay.bajarildi ? ' ✅' : ''}</span></td>`;
-            }  else {
+            } else {
+              rowCells += `<td><span class="
               rowCells += `<td><span class="matrix-empty-dash">—</span></td>`;
             }
           });
