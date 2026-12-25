@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
   <title>Grafik va Vazifalar</title>
+  <!-- Clean build: Grafik + Tasks + Time + Custom F.I.O dropdown -->
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -903,24 +904,29 @@
     if (tg && tg.onEvent) tg.onEvent('themeChanged', applyTelegramColorScheme);
 
     const SCRIPT_URL = "https://script.google.com/macros/s/AKfycbxiJp4QCwihqLPyqX6Pk8qsWdN-8bMO2qnjTuKZ5U7_ZvTq62g-6g644uUMCXsgkFM7GQ/exec";
-    const ADMIN_CHAT_ID = "1972693946";
+    const DEFAULT_FALLBACK_CHAT_ID = "1972693946";
     const DAY_NAMES = ["Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba", "Yakshanba"];
     const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
 
     const tgUser = tg?.initDataUnsafe?.user || {};
-    const chatId = tgUser.id ? String(tgUser.id) : (new URLSearchParams(location.search).get('chatId') || ADMIN_CHAT_ID);
-    const isOwnerAdmin = (String(chatId) === ADMIN_CHAT_ID);
+    const chatId = tgUser.id ? String(tgUser.id) : (new URLSearchParams(location.search).get('chatId') || DEFAULT_FALLBACK_CHAT_ID);
+    let isOwnerAdmin = false;
     const username = tgUser.username || "";
 
     const STORAGE_LOGOUT_KEY = "harakat_logged_out_" + chatId;
     const STORAGE_ACC_KEY = "harakat_active_acc_" + chatId;
+    const STORAGE_SCREEN_KEY = "harakat_active_screen_" + chatId;
+    const STORAGE_TASKS_TAB_KEY = "harakat_tasks_tab_" + chatId;
 
     /* GRAFIK HOLATI */
     let currentUser = null;
     let isAdminUser = false;
     let hasTaskAccess = false;
     let isTaskAdmin = false;
+    let isTaskDirector = false;
+    let canAssignTasks = false;
     let myTaskPosition = "";
+    let myTaskDisplayName = "";
     let taskPositionsList = [];
 
     let myAccountsList = [];
@@ -943,7 +949,10 @@
       loaded: false,
       loading: false,
       isTaskAdmin: false,
+      isTaskDirector: false,
+      canAssignAnyone: false,
       taskPosition: "",
+      taskDisplayName: "",
       positions: [],
       tasks: [],
       timeData: null,
@@ -1505,7 +1514,7 @@
         return;
       }
 
-      const assignablePos = (taskPositionsList || []).filter(p => normStrJS(p) !== 'director');
+      const assignablePos = (taskPositionsList || []).slice();
 
       listContainer.innerHTML = filtered.map(u => {
         const curPos = u.taskPosition || "";
@@ -1663,11 +1672,20 @@
         .then(res => res.json())
         .then(data => {
           setRefreshSpinning(false);
+          isOwnerAdmin = Boolean(data.isOwnerAdmin);
           isAdminUser = Boolean(data.isAdmin);
           hasTaskAccess = Boolean(data.hasTaskAccess);
           isTaskAdmin = Boolean(data.isTaskAdmin);
+          isTaskDirector = Boolean(data.isTaskDirector);
+          canAssignTasks = Boolean(data.canAssignAnyone || data.isTaskAdmin || data.isTaskDirector);
           myTaskPosition = data.taskPosition || "";
+          myTaskDisplayName = data.taskDisplayName || data.adminName || data.taskPosition || "";
           taskPositionsList = data.taskPositionsList || [];
+
+          const pBtn = document.getElementById('pendingAdminLogoutBtn');
+          const rBtn = document.getElementById('rejectedAdminLogoutBtn');
+          if (pBtn) pBtn.style.display = isOwnerAdmin ? "inline-flex" : "none";
+          if (rBtn) rBtn.style.display = isOwnerAdmin ? "inline-flex" : "none";
 
           myAccountsList = data.myAccounts || [];
           pendingUsersList = data.pendingUsers || [];
@@ -1735,6 +1753,8 @@
       const chosen = myAccountsList[idx];
       if (!chosen) return;
       localStorage.removeItem(STORAGE_LOGOUT_KEY);
+      localStorage.removeItem(STORAGE_SCREEN_KEY);
+      localStorage.removeItem(STORAGE_TASKS_TAB_KEY);
       localStorage.setItem(STORAGE_ACC_KEY, chosen.accountKey);
       activeTabId = null;
       initApp();
@@ -1811,8 +1831,14 @@
     }
 
     function setupMainScreen(switchToTabId) {
-      showScreen('screen-main');
-      const displayTitle = isAdminUser ? "Admin" : (currentUser.tabelFio || currentUser.fio);
+      const shouldRestoreTasks = Boolean(hasTaskAccess && !switchToTabId && localStorage.getItem(STORAGE_SCREEN_KEY) === 'tasks');
+      if (!hasTaskAccess) {
+        localStorage.removeItem(STORAGE_SCREEN_KEY);
+        localStorage.removeItem(STORAGE_TASKS_TAB_KEY);
+      }
+      if (!shouldRestoreTasks) showScreen('screen-main');
+
+      const displayTitle = isAdminUser ? ((currentUser.fio && currentUser.fio !== "Admin") ? `${currentUser.fio} (Admin)` : "Admin") : (currentUser.tabelFio || currentUser.fio);
       document.getElementById('userRoleBanner').innerHTML = `<i class="fi fi-rr-user"></i> ${escHtml(displayTitle)}`;
 
       renderTopDrawer();
@@ -1847,6 +1873,10 @@
       else if (activeTabId) openTab(activeTabId, document.querySelector(`[onclick*="${activeTabId}"]`) || tabMatrixBtn, true);
       else if (isAdminUser && pendingUsersList.length > 0) openTab('tab-users', tabUsersBtn, true);
       else openTab('tab-matrix', tabMatrixBtn, true);
+
+      if (shouldRestoreTasks) {
+        openTasksScreen();
+      }
     }
 
     function renderTopDrawer() {
@@ -1861,11 +1891,15 @@
         actionButtonsHtml = `<button type="button" class="trash-icon-btn" title="Akkauntni o'chirish" onclick="promptDeleteOwnAccount()"><i class="fi fi-rr-trash"></i></button>`;
       }
 
-      /* Admin va Tasks dostupi bor xodimlar uchun alohida bo'limga kirish tugmasi */
+      /* Admin, Director va Tasks dostupi bor xodimlar uchun alohida bo'limga kirish tugmasi */
       let tasksEntryHtml = "";
       if (hasTaskAccess) {
-        const entryTitle = isTaskAdmin ? "Vazifalar (Tasks) va Davomat (Time)" : "Vazifalarim (Tasks)";
-        const entrySub = isTaskAdmin ? "Director paneli • Barcha xodimlar va keldi-ketdi" : `Ijrochi: ${myTaskPosition}`;
+        const entryTitle = isTaskAdmin
+          ? "Vazifalar (Tasks) va Davomat (Time)"
+          : (isTaskDirector ? "Vazifalar (Tasks)" : "Vazifalarim (Tasks)");
+        const entrySub = isTaskAdmin
+          ? `Admin (${myTaskDisplayName || "Admin"}) • Barcha vazifalar va davomat`
+          : (isTaskDirector ? "Director paneli • Barcha xodimlar vazifalari" : `Ijrochi: ${myTaskPosition}`);
         tasksEntryHtml = `
           <button type="button" class="drawer-tasks-entry-btn" onclick="openTasksScreen()">
             <span class="drawer-tasks-entry-left">
@@ -2447,7 +2481,7 @@
       if (card) { card.style.opacity = "0.4"; card.style.pointerEvents = "none"; }
 
       sendPost({
-        action: "USER_DECISION", targetChatId: targetUser.chatId, targetFio: targetUser.fio, targetJshir: targetUser.jshir, decision
+        action: "USER_DECISION", adminChatId: chatId, targetChatId: targetUser.chatId, targetFio: targetUser.fio, targetJshir: targetUser.jshir, decision
       }).then(() => {
         showNotice(decision === "APPROVE" ? "Xodim tasdiqlandi!" : "So'rov rad etildi!");
         scheduleAppRefresh(activeTabId, 1400);
@@ -2457,6 +2491,8 @@
     function promptLogoutAccount() {
       askConfirm("Haqiqatan ham akkauntdan chiqmoqchimisiz?", () => {
         localStorage.setItem(STORAGE_LOGOUT_KEY, "1");
+        localStorage.removeItem(STORAGE_SCREEN_KEY);
+        localStorage.removeItem(STORAGE_TASKS_TAB_KEY);
         document.getElementById('topMenuDrawer').classList.remove('open');
         document.getElementById('dotsMenuBtn').classList.remove('open');
         openRegisterOrAccountsScreen();
@@ -2467,6 +2503,8 @@
       askConfirm(`Haqiqatan ham «${currentUser.fio}» akkauntingizni o'chirmoqchimisiz?`, () => {
         sendPost({ action: "DELETE_USER_ACCOUNT", targetChatId: chatId, targetFio: currentUser.fio }).then(() => {
           localStorage.removeItem(STORAGE_ACC_KEY);
+          localStorage.removeItem(STORAGE_SCREEN_KEY);
+          localStorage.removeItem(STORAGE_TASKS_TAB_KEY);
           localStorage.setItem(STORAGE_LOGOUT_KEY, "1");
           document.getElementById('topMenuDrawer').classList.remove('open');
           document.getElementById('dotsMenuBtn').classList.remove('open');
@@ -2476,7 +2514,7 @@
     }
     function promptDeleteUser(targetId, targetFio) {
       askConfirm(`Haqiqatan ham «${targetFio}» akkauntini o'chirib yubormoqchimisiz?`, () => {
-        sendPost({ action: "DELETE_USER_ACCOUNT", targetChatId: targetId, targetFio: targetFio }).then(() => {
+        sendPost({ action: "DELETE_USER_ACCOUNT", adminChatId: chatId, targetChatId: targetId, targetFio: targetFio }).then(() => {
           showNotice(`${targetFio} o'chirildi!`);
           scheduleAppRefresh(activeTabId, 1300);
         });
@@ -2488,11 +2526,17 @@
        ========================================================================= */
     function openTasksScreen() {
       if (!hasTaskAccess) { showToast("Sizga bu bo'limga ruxsat berilmagan."); return; }
+      localStorage.setItem(STORAGE_SCREEN_KEY, "tasks");
+      const savedTasksTab = localStorage.getItem(STORAGE_TASKS_TAB_KEY);
+      if (savedTasksTab && (savedTasksTab === 'tasks' || savedTasksTab === 'archive' || (savedTasksTab === 'time' && isTaskAdmin))) {
+        taskState.activeTab = savedTasksTab;
+      }
+
       document.getElementById('topMenuDrawer')?.classList.remove('open');
       document.getElementById('dotsMenuBtn')?.classList.remove('open');
 
-      document.getElementById('tasksHdrTitle').innerText = isTaskAdmin ? "Tasklar va Davomat" : "Vazifalar";
-      document.getElementById('tasksRolePill').innerText = myTaskPosition || (isTaskAdmin ? "Director" : "Xodim");
+      document.getElementById('tasksHdrTitle').innerText = isTaskAdmin ? "Vazifalar & Davomat" : "Vazifalar";
+      document.getElementById('tasksRolePill').innerText = isTaskAdmin ? (myTaskDisplayName || "Admin") : (isTaskDirector ? "Director" : (myTaskPosition || "Xodim"));
 
       showScreen('screen-tasks');
       window.scrollTo(0, 0);
@@ -2500,6 +2544,7 @@
     }
 
     function closeTasksScreen() {
+      localStorage.removeItem(STORAGE_SCREEN_KEY);
       showScreen('screen-main');
       window.scrollTo(0, 0);
     }
@@ -2528,12 +2573,18 @@
 
         taskState.loaded = true;
         taskState.isTaskAdmin = Boolean(data.isTaskAdmin);
+        taskState.isTaskDirector = Boolean(data.isTaskDirector);
+        taskState.canAssignAnyone = Boolean(data.canAssignAnyone || data.isTaskAdmin || data.isTaskDirector);
         taskState.taskPosition = data.taskPosition || myTaskPosition;
+        taskState.taskDisplayName = data.taskDisplayName || myTaskDisplayName;
         taskState.positions = data.positions || [];
         taskState.tasks = data.tasks || [];
         taskState.timeData = data.timeData || null;
 
-        document.getElementById('tasksRolePill').innerText = taskState.taskPosition || (taskState.isTaskAdmin ? "Director" : "Xodim");
+        document.getElementById('tasksHdrTitle').innerText = taskState.isTaskAdmin ? "Vazifalar & Davomat" : "Vazifalar";
+        document.getElementById('tasksRolePill').innerText = taskState.isTaskAdmin
+          ? (taskState.taskDisplayName || "Admin")
+          : (taskState.isTaskDirector ? "Director" : (taskState.taskPosition || "Xodim"));
         setupTasksScreenTabs();
         if (isRefresh) showToast("Yangilandi");
       } catch (err) {
@@ -2547,11 +2598,25 @@
 
     function getTasksActiveList() { return taskState.tasks.filter(t => !t.isArchived); }
     function getTasksArchiveList() { return taskState.tasks.filter(t => t.isArchived); }
-    function canConfirmDirectorTask(t) { return Boolean(taskState.isTaskAdmin && t && t.status === 'Tasdiqlashda'); }
+    function canConfirmDirectorTask(t) {
+      if (!t || t.status !== 'Tasdiqlashda') return false;
+      const isDirTask = (normStrJS(t.position) === 'director');
+      if (taskState.isTaskAdmin) return true;
+      if (taskState.isTaskDirector && !isDirTask) return true;
+      return false;
+    }
+
+    function canDirectCompleteTask(t) {
+      if (!t) return false;
+      const isDirTask = (normStrJS(t.position) === 'director');
+      if (taskState.isTaskAdmin) return true;
+      if (taskState.isTaskDirector && !isDirTask) return true;
+      return false;
+    }
 
     function canEditDirectorTask(t) {
       if (!t || t.status === 'Bajarildi' || t.status === 'Bekor qilingan') return false;
-      if (taskState.isTaskAdmin) return true;
+      if (taskState.canAssignAnyone) return true;
       if (normStrJS(t.position) !== normStrJS(taskState.taskPosition)) return false;
       const ms = Number(t.createdAtMs || 0);
       if (!ms) return false;
@@ -2560,7 +2625,7 @@
     }
 
     function getEditLeftLabel(t) {
-      if (taskState.isTaskAdmin) return '';
+      if (taskState.canAssignAnyone) return '';
       const ms = Number(t.createdAtMs || 0);
       if (!ms) return '';
       const totalMin = Math.ceil(Math.max(0, SIX_HOURS_MS - (Date.now() - ms)) / 60000);
@@ -2613,6 +2678,7 @@
 
     function switchTasksTab(tabId) {
       taskState.activeTab = tabId;
+      localStorage.setItem(STORAGE_TASKS_TAB_KEY, tabId);
       if (tabId === 'archive' && taskState.statusFilter) {
         taskState.statusFilter = '';
         document.querySelectorAll('#tasksStatusFilterRow .t-chip[data-tst]').forEach(c => {
@@ -2698,7 +2764,8 @@
       const namesSet = new Set();
       tabTasks.forEach(t => { if (t.position) namesSet.add(t.position); });
       const names = Array.from(namesSet).sort((a, b) => a.localeCompare(b, 'uz'));
-      const showPosFilter = taskState.isTaskAdmin && names.length > 0;
+      const canManage = Boolean(taskState.isTaskAdmin || taskState.isTaskDirector);
+      const showPosFilter = canManage && names.length > 0;
 
       document.getElementById('tasksFilterToolbar').classList.toggle('no-pos-filter', !showPosFilter);
       const posSel = document.getElementById('tasksPositionFilter');
@@ -2715,8 +2782,8 @@
         const stVal = chip.getAttribute('data-tst');
         if (!stVal) return;
         if (isArchiveTab) chip.style.display = 'none';
-        else if (stVal === 'Tasdiqlashda') chip.style.display = taskState.isTaskAdmin ? 'inline-flex' : 'none';
-        else if (stVal === 'Bajarildi' && taskState.isTaskAdmin && !tabTasks.some(t => t.status === 'Bajarildi')) chip.style.display = 'none';
+        else if (stVal === 'Tasdiqlashda') chip.style.display = canManage ? 'inline-flex' : 'none';
+        else if (stVal === 'Bajarildi' && canManage && !tabTasks.some(t => t.status === 'Bajarildi')) chip.style.display = 'none';
         else chip.style.display = 'inline-flex';
       });
 
@@ -2726,11 +2793,9 @@
         baseList = baseList.filter(t => normStrJS(t.position) === selNorm);
       }
 
-      const confCnt = baseList.filter(t => t.status === 'Tasdiqlashda').length;
+      const confCnt = baseList.filter(t => canConfirmDirectorTask(t)).length;
       document.getElementById('tcnt-all').innerText = baseList.length;
-      document.getElementById('tcnt-jarayonda').innerText = taskState.isTaskAdmin
-        ? baseList.filter(t => t.status === 'Jarayonda').length
-        : baseList.filter(t => t.status === 'Jarayonda' || t.status === 'Tasdiqlashda').length;
+      document.getElementById('tcnt-jarayonda').innerText = baseList.filter(t => t.status === 'Jarayonda' || (t.status === 'Tasdiqlashda' && !canConfirmDirectorTask(t))).length;
       const tcntConf = document.getElementById('tcnt-tasdiqlash');
       if (tcntConf) { tcntConf.innerText = confCnt; tcntConf.classList.toggle('alert', confCnt > 0); }
       document.getElementById('tcnt-bajarildi').innerText = baseList.filter(t => t.status === 'Bajarildi').length;
@@ -2738,17 +2803,19 @@
 
       let list = baseList.slice();
       if (!isArchiveTab && taskState.statusFilter) {
-        if (taskState.statusFilter === 'Jarayonda' && !taskState.isTaskAdmin) {
-          list = list.filter(t => t.status === 'Jarayonda' || t.status === 'Tasdiqlashda');
+        if (taskState.statusFilter === 'Tasdiqlashda') {
+          list = list.filter(t => canConfirmDirectorTask(t));
+        } else if (taskState.statusFilter === 'Jarayonda') {
+          list = list.filter(t => t.status === 'Jarayonda' || (t.status === 'Tasdiqlashda' && !canConfirmDirectorTask(t)));
         } else {
           list = list.filter(t => t.status === taskState.statusFilter);
         }
       }
       if (taskState.prioOnly) list = list.filter(t => t.priority);
       const q = normStrJS(taskState.searchQuery);
-      if (q) list = list.filter(t => normStrJS(t.task).includes(q) || normStrJS(t.position).includes(q));
+      if (q) list = list.filter(t => normStrJS(t.task).includes(q) || normStrJS(t.position).includes(q) || normStrJS(t.senderName).includes(q));
 
-      if (!isArchiveTab && taskState.isTaskAdmin) {
+      if (!isArchiveTab && canManage) {
         list.sort((a, b) => (canConfirmDirectorTask(b) ? 1 : 0) - (canConfirmDirectorTask(a) ? 1 : 0));
       }
 
@@ -2779,9 +2846,9 @@
         else if (isWaitingEmp) cardExtra = 'is-waiting-confirm';
         else cardExtra = (t.priority ? 'is-priority ' : '') + (t.status === 'Jarayonda' ? 'is-inprogress ' : '') + (isDone ? 'is-done' : '');
 
-        const canChange = !isCancelled && !isArchiveTab && !showConfirmBox && (taskState.isTaskAdmin || (!isDone && normStrJS(t.position) === normStrJS(taskState.taskPosition)));
+        const canChange = !isCancelled && !isArchiveTab && !showConfirmBox && (canDirectCompleteTask(t) || (!isDone && normStrJS(t.position) === normStrJS(taskState.taskPosition)));
         const editable = canEditDirectorTask(t) && !isArchiveTab;
-        const cancellable = !isDone && !isCancelled && !isArchiveTab && (taskState.isTaskAdmin || normStrJS(t.position) === normStrJS(taskState.taskPosition));
+        const cancellable = !isDone && !isCancelled && !isArchiveTab && (canManage || normStrJS(t.position) === normStrJS(taskState.taskPosition));
         const leftLbl = editable ? getEditLeftLabel(t) : '';
 
         const confDateVal = dmyToIso(t.proposedDoneDate) || dmyToIso(t.deadline) || dmyToIso(t.startDate) || getTodayIso();
@@ -2808,6 +2875,7 @@
 
             <div class="t-meta">
               <span class="t-meta-item"><i class="fi fi-rr-user"></i> Ijrochi: <strong>${escHtml(t.position)}</strong></span>
+              ${t.senderName ? `<span class="t-meta-item"><i class="fi fi-rr-paper-plane"></i> Kimdan: <strong>${escHtml(t.senderName)}</strong></span>` : ''}
               ${(t.startDate || t.deadline) ? `<span class="t-meta-item"><i class="fi fi-rr-calendar"></i> <strong>${escHtml(t.startDate || '—')}</strong>${t.deadline ? ' → <strong>' + escHtml(t.deadline) + '</strong>' : ''}</span>` : ''}
               ${t.hours ? `<span class="t-meta-item"><i class="fi fi-rr-clock"></i> <strong>${escHtml(t.hours)} soat</strong></span>` : ''}
               ${isWaitingEmp && t.proposedDoneDate ? `<span class="t-meta-item"><i class="fi fi-rr-check-circle"></i> Sana: <strong>${escHtml(t.proposedDoneDate)}</strong></span>` : ''}
@@ -2862,7 +2930,7 @@
 
     function fillTaskModalPositions(selectedPos) {
       const sel = document.getElementById('tmPosition');
-      if (!taskState.isTaskAdmin) {
+      if (!taskState.canAssignAnyone) {
         const myP = taskState.taskPosition || myTaskPosition;
         sel.innerHTML = `<option value="${escHtml(myP)}" selected>${escHtml(myP)}</option>`;
         sel.disabled = true;
@@ -2877,7 +2945,7 @@
 
     function openTaskModal() {
       editingTaskObj = null;
-      fillTaskModalPositions(taskState.isTaskAdmin ? '' : taskState.taskPosition);
+      fillTaskModalPositions(taskState.canAssignAnyone ? '' : taskState.taskPosition);
       document.getElementById('taskModalTitle').innerHTML = '<i class="fi fi-rr-plus" style="color:var(--accent-color)"></i> Yangi vazifa qo\'shish';
       document.getElementById('btnSaveTaskModal').innerHTML = '<i class="fi fi-rr-paper-plane"></i> Saqlash va yuborish';
       document.getElementById('tmTask').value = '';
@@ -2908,7 +2976,7 @@
     function closeTaskModal() { editingTaskObj = null; document.getElementById('taskModal').classList.remove('show'); }
 
     async function submitTaskModal() {
-      const position = taskState.isTaskAdmin ? document.getElementById('tmPosition').value.trim() : taskState.taskPosition;
+      const position = taskState.canAssignAnyone ? document.getElementById('tmPosition').value.trim() : taskState.taskPosition;
       const task = document.getElementById('tmTask').value.trim();
       const startDate = document.getElementById('tmStart').value;
       const deadline = document.getElementById('tmDeadline').value;
@@ -2944,7 +3012,10 @@
       const t = currentRenderedTasks[idx];
       if (!t || t.status === 'Bajarildi' || t.status === 'Bekor qilingan' || t.status === 'Tasdiqlashda') return;
       pendingDoneTaskIdx = idx;
-      document.getElementById('doneModalTitle').innerHTML = taskState.isTaskAdmin
+      const directFinish = canDirectCompleteTask(t);
+      const isDirOwnTask = (normStrJS(t.position) === 'director');
+
+      document.getElementById('doneModalTitle').innerHTML = directFinish
         ? '<i class="fi fi-rr-check-circle" style="color:var(--success-text)"></i> Vazifani yakunlash'
         : '<i class="fi fi-rr-check-circle" style="color:var(--success-text)"></i> Bajarilgan sana';
       document.getElementById('doneModalTaskText').innerText = t.task || '';
@@ -2952,7 +3023,7 @@
 
       const hWrap = document.getElementById('doneHoursField');
       const hInp = document.getElementById('doneHoursInput');
-      if (taskState.isTaskAdmin) {
+      if (directFinish) {
         hWrap.style.display = 'block';
         const hVal = normHoursInput(t.hours);
         hInp.value = hVal;
@@ -2962,12 +3033,14 @@
         hInp.value = '';
       }
 
-      document.getElementById('doneModalHint').innerText = taskState.isTaskAdmin
+      document.getElementById('doneModalHint').innerText = directFinish
         ? "Tanlangan sana va soat Tasks jadvaliga yoziladi va vazifa Arxivga o'tadi."
-        : "Bajarilgan sanani tanlang — so'rov Directorga tasdiqlash uchun yuboriladi.";
-      document.getElementById('btnDoneDateSubmit').innerHTML = taskState.isTaskAdmin
+        : (isDirOwnTask
+            ? "Bajarilgan sanani tanlang — so'rov tasdiqlash uchun Adminlarga yuboriladi."
+            : "Bajarilgan sanani tanlang — so'rov tasdiqlash uchun Adminlar va Directorga yuboriladi.");
+      document.getElementById('btnDoneDateSubmit').innerHTML = directFinish
         ? '<i class="fi fi-rr-check"></i> Bajarildi'
-        : '<i class="fi fi-rr-paper-plane"></i> Directorga yuborish';
+        : (isDirOwnTask ? '<i class="fi fi-rr-paper-plane"></i> Adminlarga yuborish' : '<i class="fi fi-rr-paper-plane"></i> Tasdiqlashga yuborish');
       document.getElementById('doneDateModal').classList.add('show');
     }
 
@@ -2975,11 +3048,12 @@
 
     async function submitDoneDateModal() {
       const idx = pendingDoneTaskIdx;
+      const t = currentRenderedTasks[idx];
       const doneDateIso = document.getElementById('doneDateInput').value.trim();
       if (!doneDateIso) { showToast("Sanani tanlang!"); return; }
 
       let hoursToSend = '';
-      if (taskState.isTaskAdmin) {
+      if (canDirectCompleteTask(t)) {
         const hInp = document.getElementById('doneHoursInput');
         const parsedH = parsePositiveHours(hInp.value);
         if (isNaN(parsedH)) {
@@ -2999,14 +3073,16 @@
       const t = currentRenderedTasks[idx];
       if (!t || t.status === newStatus) return;
 
+      const directFinish = canDirectCompleteTask(t);
+      const isDirOwnTask = (normStrJS(t.position) === 'director');
       const prev = { status: t.status, hours: t.hours, completedAt: t.completedAt, proposedDoneDate: t.proposedDoneDate, isArchived: t.isArchived };
       const doneDisp = doneDateIso ? isoToDmy(doneDateIso) : isoToDmy(getTodayIso());
-      const optimistic = (newStatus === 'Bajarildi' && !taskState.isTaskAdmin) ? 'Tasdiqlashda' : newStatus;
+      const optimistic = (newStatus === 'Bajarildi' && !directFinish) ? 'Tasdiqlashda' : newStatus;
 
       t.status = optimistic;
       if (hoursVal) t.hours = hoursVal;
       if (optimistic === 'Tasdiqlashda') { t.proposedDoneDate = doneDisp; t.isArchived = false; }
-      else if (optimistic === 'Bajarildi') { t.completedAt = doneDisp; t.isArchived = taskState.isTaskAdmin; }
+      else if (optimistic === 'Bajarildi') { t.completedAt = doneDisp; t.isArchived = directFinish; }
       else { t.proposedDoneDate = ''; t.completedAt = ''; t.isArchived = false; }
 
       updateTasksHeaderAlertAndBadges();
@@ -3026,7 +3102,11 @@
 
         updateTasksHeaderAlertAndBadges();
         renderTasksCurrentTab();
-        showToast(t.status === 'Tasdiqlashda' ? "Tasdiqlash uchun Directorga yuborildi" : (t.status === 'Bajarildi' ? "Bajarildi!" : "Jarayonda holatiga qaytdi"));
+        showToast(
+          t.status === 'Tasdiqlashda'
+            ? (isDirOwnTask ? "Tasdiqlash uchun Adminlarga yuborildi" : "Tasdiqlash uchun Adminlar va Directorga yuborildi")
+            : (t.status === 'Bajarildi' ? "Bajarildi!" : "Jarayonda holatiga qaytdi")
+        );
       } catch (err) {
         Object.assign(t, prev);
         updateTasksHeaderAlertAndBadges();
