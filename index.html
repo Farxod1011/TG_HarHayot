@@ -921,6 +921,9 @@
     /* GRAFIK HOLATI */
     let currentUser = null;
     let isAdminUser = false;
+    let canViewAllSchedules = false;
+    let canManageUsers = false;
+    let canManageTime = false;
     let hasTaskAccess = false;
     let isTaskAdmin = false;
     let isTaskDirector = false;
@@ -951,6 +954,7 @@
       isTaskAdmin: false,
       isTaskDirector: false,
       canAssignAnyone: false,
+      canManageTime: false,
       taskPosition: "",
       taskDisplayName: "",
       positions: [],
@@ -1017,7 +1021,7 @@
       if (!mainScreen || !mainScreen.classList.contains('active')) return null;
 
       if (activeTabId === 'tab-matrix') {
-        if (isAdminUser) {
+        if (canViewAllSchedules) {
           const wrap = document.querySelector('#matrixTableContainer .admin-matrix-scroll');
           const items = wrap ? Array.from(wrap.querySelectorAll('tbody tr[data-alpha]')) : [];
           return { type: 'element', scrollEl: wrap, items: items, count: items.length };
@@ -1676,7 +1680,10 @@
           isAdminUser = Boolean(data.isAdmin);
           hasTaskAccess = Boolean(data.hasTaskAccess);
           isTaskAdmin = Boolean(data.isTaskAdmin);
-          isTaskDirector = Boolean(data.isTaskDirector);
+          isTaskDirector = Boolean(data.isTaskDirector || data.isDirector);
+          canViewAllSchedules = Boolean(data.canViewAllSchedules || isAdminUser || isTaskDirector);
+          canManageUsers = Boolean(data.canManageUsers || isAdminUser || isTaskDirector);
+          canManageTime = Boolean(data.canManageTime || isAdminUser || isTaskDirector);
           canAssignTasks = Boolean(data.canAssignAnyone || data.isTaskAdmin || data.isTaskDirector);
           myTaskPosition = data.taskPosition || "";
           myTaskDisplayName = data.taskDisplayName || data.adminName || data.taskPosition || "";
@@ -1814,7 +1821,7 @@
     }
 
     function updateSearchPlaceholdersAndVisibility() {
-      const placeholderTxt = isAdminUser ? "Qidirish (Keksa, firma yoki xodim F.I.O)..." : "Qidirish (Keksa F.I.O)...";
+      const placeholderTxt = canViewAllSchedules ? "Qidirish (Keksa, firma yoki xodim F.I.O)..." : "Qidirish (Keksa F.I.O)...";
       ['searchInput', 'matrixSearchInput', 'daysSearchInput'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.placeholder = placeholderTxt;
@@ -1825,7 +1832,7 @@
       let totalScheduledVisits = 0;
       allRecords.forEach(r => { totalScheduledVisits += (r.scheduleDays || []).length; });
 
-      document.getElementById('matrixStickySearchWrap').style.display = (isAdminUser ? (uniqueHodimCount > 15 || totalKeksalar > 15) : (totalKeksalar > 15)) ? "block" : "none";
+      document.getElementById('matrixStickySearchWrap').style.display = (canViewAllSchedules ? (uniqueHodimCount > 15 || totalKeksalar > 15) : (totalKeksalar > 15)) ? "block" : "none";
       document.getElementById('daysStickySearchWrap').style.display = (totalScheduledVisits > 15) ? "block" : "none";
       document.getElementById('keksalarStickySearchWrap').style.display = (totalKeksalar > 15) ? "block" : "none";
     }
@@ -1838,7 +1845,12 @@
       }
       if (!shouldRestoreTasks) showScreen('screen-main');
 
-      const displayTitle = isAdminUser ? ((currentUser.fio && currentUser.fio !== "Admin") ? `${currentUser.fio} (Admin)` : "Admin") : (currentUser.tabelFio || currentUser.fio);
+      const baseFio = currentUser.tabelFio || currentUser.fio || "";
+      const displayTitle = isAdminUser
+        ? ((currentUser.fio && currentUser.fio !== "Admin") ? `${currentUser.fio} (Admin)` : "Admin")
+        : (isTaskDirector
+            ? ((baseFio && normStrJS(baseFio) !== "director") ? `${baseFio} (Director)` : "Director")
+            : baseFio);
       document.getElementById('userRoleBanner').innerHTML = `<i class="fi fi-rr-user"></i> ${escHtml(displayTitle)}`;
 
       renderTopDrawer();
@@ -1849,20 +1861,15 @@
       renderPendingUsers(pendingUsersList);
       updateSearchPlaceholdersAndVisibility();
 
-      if (isAdminUser) {
-        matrixTabLabel.innerText = "Barcha grafiklar";
-        if (pendingUsersList.length > 0) {
-          tabUsersBtn.style.display = "inline-flex";
-          tabUsersBtn.classList.add('has-requests');
-        } else {
-          tabUsersBtn.style.display = "none";
-          if (activeTabId === 'tab-users') activeTabId = 'tab-matrix';
-          if (switchToTabId === 'tab-users') switchToTabId = 'tab-matrix';
-        }
+      matrixTabLabel.innerText = canViewAllSchedules ? "Barcha grafiklar" : "Mening grafigim";
+
+      if (canManageUsers && pendingUsersList.length > 0) {
+        tabUsersBtn.style.display = "inline-flex";
+        tabUsersBtn.classList.add('has-requests');
       } else {
-        matrixTabLabel.innerText = "Mening grafigim";
         tabUsersBtn.style.display = "none";
         if (activeTabId === 'tab-users') activeTabId = 'tab-matrix';
+        if (switchToTabId === 'tab-users') switchToTabId = 'tab-matrix';
       }
 
       renderMatrixScheduleView();
@@ -1871,7 +1878,7 @@
 
       if (switchToTabId) openTab(switchToTabId, document.querySelector(`[onclick*="${switchToTabId}"]`) || tabMatrixBtn, true);
       else if (activeTabId) openTab(activeTabId, document.querySelector(`[onclick*="${activeTabId}"]`) || tabMatrixBtn, true);
-      else if (isAdminUser && pendingUsersList.length > 0) openTab('tab-users', tabUsersBtn, true);
+      else if (canManageUsers && pendingUsersList.length > 0) openTab('tab-users', tabUsersBtn, true);
       else openTab('tab-matrix', tabMatrixBtn, true);
 
       if (shouldRestoreTasks) {
@@ -1887,19 +1894,19 @@
       if (isOwnerAdmin) {
         if (!isAdminUser) actionButtonsHtml += `<button type="button" class="trash-icon-btn" title="Akkauntni o'chirish" onclick="promptDeleteOwnAccount()"><i class="fi fi-rr-trash"></i></button>`;
         actionButtonsHtml += `<button type="button" class="logout-inline-btn" onclick="promptLogoutAccount()"><i class="fi fi-rr-sign-out-alt"></i> Chiqish</button>`;
-      } else {
+      } else if (!(isTaskDirector && String(currentUser.accountKey || "").startsWith("Director|"))) {
         actionButtonsHtml = `<button type="button" class="trash-icon-btn" title="Akkauntni o'chirish" onclick="promptDeleteOwnAccount()"><i class="fi fi-rr-trash"></i></button>`;
       }
 
       /* Admin, Director va Tasks dostupi bor xodimlar uchun alohida bo'limga kirish tugmasi */
       let tasksEntryHtml = "";
       if (hasTaskAccess) {
-        const entryTitle = isTaskAdmin
+        const entryTitle = canManageTime
           ? "Vazifalar (Tasks) va Davomat (Time)"
-          : (isTaskDirector ? "Vazifalar (Tasks)" : "Vazifalarim (Tasks)");
+          : "Vazifalarim (Tasks)";
         const entrySub = isTaskAdmin
           ? `Admin (${myTaskDisplayName || "Admin"}) • Barcha vazifalar va davomat`
-          : (isTaskDirector ? "Director paneli • Barcha xodimlar vazifalari" : `Ijrochi: ${myTaskPosition}`);
+          : (isTaskDirector ? "Director paneli • Barcha vazifalar va davomat" : `Ijrochi: ${myTaskPosition}`);
         tasksEntryHtml = `
           <button type="button" class="drawer-tasks-entry-btn" onclick="openTasksScreen()">
             <span class="drawer-tasks-entry-left">
@@ -1929,7 +1936,7 @@
         </div>
       `;
 
-      if (isAdminUser) {
+      if (canManageUsers) {
         const hasSearch = drawerApprovedSearchQuery.length > 0;
         const showDrawerSearch = approvedUsersList.length > 15;
         html += `
@@ -1954,7 +1961,7 @@
       }
 
       container.innerHTML = html;
-      if (isAdminUser) renderApprovedUsersItemsOnly();
+      if (canManageUsers) renderApprovedUsersItemsOnly();
     }
 
     function buildSummaryBannerHtml(filteredRecords) {
@@ -1970,7 +1977,7 @@
         sumBajarildiMonth += Number(r.bajarildiMonthTotal !== undefined ? r.bajarildiMonthTotal : (r.bajarildiUpToToday || 0));
       });
 
-      if (!isAdminUser && currentUser) {
+      if (!canViewAllSchedules && currentUser) {
         return `
           <div class="summary-banner-card">
             <div class="summary-top-row">
@@ -1989,7 +1996,7 @@
             </div>
           </div>
         `;
-      } else if (isAdminUser && filteredRecords.length > 0) {
+      } else if (canViewAllSchedules && filteredRecords.length > 0) {
         return `
           <div class="summary-banner-card">
             <div class="summary-stats-row">
@@ -2012,7 +2019,7 @@
         if (!query) return true;
         return normStrJS(r.keksaFio).indexOf(query) !== -1 ||
                normStrJS(r.hodimFio).indexOf(query) !== -1 ||
-               (isAdminUser && normStrJS(r.firmaNomi).indexOf(query) !== -1);
+               (canViewAllSchedules && normStrJS(r.firmaNomi).indexOf(query) !== -1);
       });
     }
 
@@ -2061,7 +2068,7 @@
       const weekInfo = getCurrentWeekDatesInfo();
       const orderedDayIndices = Array.from({ length: 7 }, (_, i) => (weekInfo.todayDayIdx + i) % 7);
 
-      if (!isAdminUser) {
+      if (!canViewAllSchedules) {
         let theadCols = `<th class="matrix-sticky-col">Kun</th>`;
         filtered.forEach((r, rIdx) => {
           const fullParts = extractFullFirstAndLastName(r.keksaFio);
@@ -2220,7 +2227,7 @@
         : `<div class="schedule-empty-item">Hafta kunlariga soat kiritilmagan</div>`;
 
       document.getElementById('cellDetailBody').innerHTML = `
-        ${isAdminUser ? `<div class="detail-row"><span class="detail-label"><i class="fi fi-rr-building"></i> Firma nomi:</span> <span class="detail-val">${escHtml(r.firmaNomi || '-')}</span></div>` : ''}
+        ${canViewAllSchedules ? `<div class="detail-row"><span class="detail-label"><i class="fi fi-rr-building"></i> Firma nomi:</span> <span class="detail-val">${escHtml(r.firmaNomi || '-')}</span></div>` : ''}
         <div class="detail-row"><span class="detail-label"><i class="fi fi-rr-briefcase"></i> Xizmat turi:</span> <span class="detail-val">${escHtml(r.xizmatTuri || '-')}</span></div>
         <div class="detail-row"><span class="detail-label"><i class="fi fi-rr-calendar-day"></i> Me'yor:</span> <span class="detail-val">${escHtml(r.birHaftada || '-')} / ${escHtml(r.birKunda || '-')}</span></div>
         <div class="detail-row"><span class="detail-label"><i class="fi fi-rr-calendar-clock"></i> Grafik soat (oy oxirigacha):</span> <span class="detail-val">${formatCleanNum(r.grafikMonthTotal || 0)} soat</span></div>
@@ -2311,16 +2318,16 @@
                 </div>
                 <div class="acc-right">
                   <span class="acc-arrow"><i class="fi fi-rr-angle-small-down"></i> Batafsil</span>
-                  ${(isAdminUser && r.firmaNomi) ? `<span class="firma-pill"><i class="fi fi-rr-building"></i> ${escHtml(r.firmaNomi)}</span>` : ''}
+                  ${(canViewAllSchedules && r.firmaNomi) ? `<span class="firma-pill"><i class="fi fi-rr-building"></i> ${escHtml(r.firmaNomi)}</span>` : ''}
                 </div>
               </div>
-              ${isAdminUser ? `<div class="acc-full-width-xodim"><i class="fi fi-rr-user"></i> Xodim: ${escHtml(r.hodimFio)}</div>` : ''}
+              ${canViewAllSchedules ? `<div class="acc-full-width-xodim"><i class="fi fi-rr-user"></i> Xodim: ${escHtml(r.hodimFio)}</div>` : ''}
               ${headerScheduleHtml}
             </div>
             <div class="acc-body">
               <div class="detail-row"><span class="detail-label"><i class="fi fi-rr-user"></i> Keksa F.I.O:</span> <span class="detail-val">${escHtml(r.keksaFio)}</span></div>
               <div class="detail-row"><span class="detail-label"><i class="fi fi-rr-briefcase"></i> Xizmat turi:</span> <span class="detail-val">${escHtml(r.xizmatTuri || '-')}</span></div>
-              ${isAdminUser ? `<div class="detail-row"><span class="detail-label"><i class="fi fi-rr-building"></i> Firma nomi:</span> <span class="detail-val">${escHtml(r.firmaNomi || '-')}</span></div>` : ''}
+              ${canViewAllSchedules ? `<div class="detail-row"><span class="detail-label"><i class="fi fi-rr-building"></i> Firma nomi:</span> <span class="detail-val">${escHtml(r.firmaNomi || '-')}</span></div>` : ''}
               <div class="detail-row"><span class="detail-label"><i class="fi fi-rr-id-badge"></i> Mas'ul xodim:</span> <span class="detail-val">${escHtml(r.hodimFio || '-')}</span></div>
               <div class="detail-row"><span class="detail-label"><i class="fi fi-rr-calendar-day"></i> Bir haftada:</span> <span class="detail-val">${escHtml(r.birHaftada || '-')}</span></div>
               <div class="detail-row"><span class="detail-label"><i class="fi fi-rr-clock"></i> Bir kunda:</span> <span class="detail-val">${escHtml(r.birKunda || '-')}</span></div>
@@ -2418,7 +2425,7 @@
                 <div style="font-size:14px; font-weight:700; color:var(--text-color); line-height:1.35;">
                   <i class="fi fi-rr-user" style="color:${isToday ? 'var(--today-red)' : 'var(--accent-color)'}; margin-right:4px;"></i>${escHtml(it.keksaFio)}
                 </div>
-                ${(isAdminUser && it.firmaNomi) ? `<span class="firma-pill"><i class="fi fi-rr-building"></i> ${escHtml(it.firmaNomi)}</span>` : ''}
+                ${(canViewAllSchedules && it.firmaNomi) ? `<span class="firma-pill"><i class="fi fi-rr-building"></i> ${escHtml(it.firmaNomi)}</span>` : ''}
               </div>
               <div class="schedule-day-item" style="margin-bottom:7px; ${isToday ? 'border-left-color:var(--today-red);' : ''}">
                 <span><i class="fi fi-rr-clock-three" style="color:${isToday ? 'var(--today-red)' : 'var(--accent-color)'}; margin-right:6px;"></i>${escHtml(it.formatted)}</span>
@@ -2427,7 +2434,7 @@
               <div style="font-size:12px; color:var(--hint-color); line-height:1.5;">
                 <i class="fi fi-rr-briefcase"></i> ${escHtml(it.xizmatTuri || '-')}<br>
                 <i class="fi fi-rr-calendar-clock"></i> Me'yor: <span class="detail-val">${escHtml(it.birHaftada || '-')} / ${escHtml(it.birKunda || '-')}</span>
-                ${isAdminUser ? `<br><i class="fi fi-rr-id-badge"></i> Xodim: <span class="detail-val">${escHtml(it.hodimFio)}</span>` : ''}
+                ${canViewAllSchedules ? `<br><i class="fi fi-rr-id-badge"></i> Xodim: <span class="detail-val">${escHtml(it.hodimFio)}</span>` : ''}
               </div>
             </div>
           `;
@@ -2528,14 +2535,14 @@
       if (!hasTaskAccess) { showToast("Sizga bu bo'limga ruxsat berilmagan."); return; }
       localStorage.setItem(STORAGE_SCREEN_KEY, "tasks");
       const savedTasksTab = localStorage.getItem(STORAGE_TASKS_TAB_KEY);
-      if (savedTasksTab && (savedTasksTab === 'tasks' || savedTasksTab === 'archive' || (savedTasksTab === 'time' && isTaskAdmin))) {
+      if (savedTasksTab && (savedTasksTab === 'tasks' || savedTasksTab === 'archive' || (savedTasksTab === 'time' && canManageTime))) {
         taskState.activeTab = savedTasksTab;
       }
 
       document.getElementById('topMenuDrawer')?.classList.remove('open');
       document.getElementById('dotsMenuBtn')?.classList.remove('open');
 
-      document.getElementById('tasksHdrTitle').innerText = isTaskAdmin ? "Vazifalar & Davomat" : "Vazifalar";
+      document.getElementById('tasksHdrTitle').innerText = canManageTime ? "Vazifalar & Davomat" : "Vazifalar";
       document.getElementById('tasksRolePill').innerText = isTaskAdmin ? (myTaskDisplayName || "Admin") : (isTaskDirector ? "Director" : (myTaskPosition || "Xodim"));
 
       showScreen('screen-tasks');
@@ -2575,13 +2582,14 @@
         taskState.isTaskAdmin = Boolean(data.isTaskAdmin);
         taskState.isTaskDirector = Boolean(data.isTaskDirector);
         taskState.canAssignAnyone = Boolean(data.canAssignAnyone || data.isTaskAdmin || data.isTaskDirector);
+        taskState.canManageTime = Boolean(data.canManageTime || data.isTaskAdmin || data.isTaskDirector);
         taskState.taskPosition = data.taskPosition || myTaskPosition;
         taskState.taskDisplayName = data.taskDisplayName || myTaskDisplayName;
         taskState.positions = data.positions || [];
         taskState.tasks = data.tasks || [];
         taskState.timeData = data.timeData || null;
 
-        document.getElementById('tasksHdrTitle').innerText = taskState.isTaskAdmin ? "Vazifalar & Davomat" : "Vazifalar";
+        document.getElementById('tasksHdrTitle').innerText = taskState.canManageTime ? "Vazifalar & Davomat" : "Vazifalar";
         document.getElementById('tasksRolePill').innerText = taskState.isTaskAdmin
           ? (taskState.taskDisplayName || "Admin")
           : (taskState.isTaskDirector ? "Director" : (taskState.taskPosition || "Xodim"));
@@ -2637,7 +2645,7 @@
       const act = getTasksActiveList();
       const pendingConfirmCnt = act.filter(t => canConfirmDirectorTask(t)).length;
       const tabs = [{ id: 'tasks', label: 'Vazifalar', icon: 'fi-rr-list-check', count: act.length, alert: pendingConfirmCnt > 0 }];
-      if (taskState.isTaskAdmin) {
+      if (taskState.canManageTime) {
         const daysCnt = (taskState.timeData && Array.isArray(taskState.timeData.days)) ? taskState.timeData.days.length : 0;
         tabs.push({ id: 'time', label: 'Davomat', icon: 'fi-rr-clock', count: daysCnt, alert: false });
       }
